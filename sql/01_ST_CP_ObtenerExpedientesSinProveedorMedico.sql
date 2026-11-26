@@ -56,6 +56,20 @@
 -- Check Up) y 420 (paquete de Plan Visión) tienen un dato equivalente a
 -- "especialidad" en su subsistema. Para 376/403/404/432 no hay un campo
 -- así -- queda NULL.
+--
+-- QUERY DINÁMICO (en vez de nuevos índices): todos los parámetros son
+-- opcionales. El patrón "@param IS NULL OR columna = @param" obliga al
+-- optimizador a considerar ambos casos y en la práctica le estorba para
+-- usar los índices que YA existen en la base (que es grande y no se
+-- pueden agregar índices nuevos). Aquí se arma el SELECT completo como
+-- texto y se ejecuta con sp_executesql, agregando cada condición SOLO
+-- cuando el parámetro correspondiente viene con valor -- así el plan que
+-- genera SQL Server para, por ejemplo, "sin filtro de cuenta" nunca
+-- incluye la rama "OR E.clCuenta IN (...)" que no aplica. Los VALORES
+-- siguen viajando como parámetros de sp_executesql (nunca concatenados
+-- como texto), así que no hay riesgo de inyección SQL -- lo único
+-- "dinámico" es qué pedazos de texto (fijos, no armados con datos del
+-- usuario) se incluyen.
 -- =====================================================================
 IF OBJECT_ID('dbo.ST_CP_ObtenerExpedientesSinProveedorMedico', 'P') IS NOT NULL
     DROP PROCEDURE dbo.ST_CP_ObtenerExpedientesSinProveedorMedico;
@@ -72,15 +86,50 @@ AS
 BEGIN
     SET NOCOUNT ON;
 
+    -- @fechaFin se empuja al día siguiente a las 00:00 (tope superior
+    -- EXCLUSIVO) porque FechaApertura trae hora -- "<= @fechaFin" (que SQL
+    -- Server trata como medianoche) perdería los expedientes abiertos
+    -- después de las 00:00 de ese mismo día. Se calcula aquí, fuera del
+    -- texto dinámico, y se manda como parámetro ya resuelto.
+    DECLARE @fechaFinExclusiva DATETIME = CASE WHEN @fechaFin IS NULL THEN NULL ELSE DATEADD(DAY, 1, CAST(@fechaFin AS DATETIME)) END;
+
+    DECLARE @sql    NVARCHAR(MAX);
+    DECLARE @filtros NVARCHAR(MAX) = N'';
+
+    -- Cada condición es texto FIJO (ninguna arma el valor del parámetro
+    -- como texto) -- solo se decide si esa línea entra o no al query final.
+    IF @clExpediente IS NOT NULL
+        SET @filtros += N'        AND E.clExpediente = @p_clExpediente' + CHAR(10);
+
+    -- Filtro de fecha "sargable": antes comparaba
+    -- CAST(E.FechaApertura AS DATE) >= @fechaInicio -- el CAST sobre la
+    -- columna impide usar un índice por rango. Se compara E.FechaApertura
+    -- directo contra el parámetro.
+    IF @fechaInicio IS NOT NULL
+        SET @filtros += N'        AND E.FechaApertura >= @p_fechaInicio' + CHAR(10);
+
+    IF @fechaFinExclusiva IS NOT NULL
+        SET @filtros += N'        AND E.FechaApertura < @p_fechaFinExclusiva' + CHAR(10);
+
+    IF @clServicio IS NOT NULL
+        SET @filtros += N'        AND E.clServicio = @p_clServicio' + CHAR(10);
+
+    IF @clSubServicio IS NOT NULL
+        SET @filtros += N'        AND E.clSubServicio = @p_clSubServicio' + CHAR(10);
+
+    IF EXISTS (SELECT 1 FROM @Cuenta)
+        SET @filtros += N'        AND E.clCuenta IN (SELECT Value FROM @p_Cuenta)' + CHAR(10);
+
+    SET @sql = N'
     SELECT
         CAST(E.FechaApertura AS DATE)                                                        AS FechaAperturaServicio,
-        E.FechaApertura                                                                        AS FechaAperturaCompleta,   -- con hora, para calcular el semáforo (ver app/services/semaforo_service.py)
+        E.FechaApertura                                                                        AS FechaAperturaCompleta,
         E.clExpediente                                                                        AS Expediente,
-        E.clSubServicio                                                                        AS ClSubServicio,          -- código numérico, para el semáforo (no se muestra en pantalla)
+        E.clSubServicio                                                                        AS ClSubServicio,
         C.Nombre                                                                               AS Cuenta,
         S.dsServicio                                                                            AS TipoServicio,
         SS.dsSubservicio                                                                        AS TipoSubservicio,
-        CONCAT(E.NombreUsrPF, ' ', ISNULL(E.ApellidoPaternoPF, ''), ' ', ISNULL(E.ApellidoMaternoPF, '')) AS NombreTitular,
+        CONCAT(E.NombreUsrPF, '' '', ISNULL(E.ApellidoPaternoPF, ''''), '' '', ISNULL(E.ApellidoMaternoPF, '''')) AS NombreTitular,
         CASE E.clSubServicio
             WHEN 420 THEN PV.Nombre
             WHEN 377 THEN CKP.NombreBene
@@ -210,16 +259,21 @@ BEGIN
     LEFT JOIN dbo.cMunDel MMD                ON MMD.CodEnt = EM.CodEnt AND MMD.CodMD = EM.CodMD
     LEFT JOIN dbo.ProveedorxExpediente PE    ON PE.clExpediente = E.clExpediente AND PE.clEstatus = 3
     WHERE E.clEstatus = 0                                        -- "sin proveedor médico asignado"
-        AND E.clSubServicio IN (226, 376, 377, 383, 403, 404, 420, 432)   -- subservicios que maneja esta pantalla
-        AND (@clExpediente  IS NULL OR E.clExpediente = @clExpediente)
-        AND (@fechaInicio   IS NULL OR CAST(E.FechaApertura AS DATE) >= @fechaInicio)
-        AND (@fechaFin      IS NULL OR CAST(E.FechaApertura AS DATE) <= @fechaFin)
-        AND (@clServicio    IS NULL OR E.clServicio = @clServicio)
-        AND (@clSubServicio IS NULL OR E.clSubServicio = @clSubServicio)
-        AND (
-              NOT EXISTS (SELECT 1 FROM @Cuenta)
-              OR E.clCuenta IN (SELECT Value FROM @Cuenta)
+        -- Regla agregada: dbo.SeguimientoProveedor es la bitácora real de
+        -- cambios de estatus de la asignación, vinculada a dbo.Expediente por
+        -- clExpediente. E.clEstatus=0 puede no actualizarse a tiempo del lado
+        -- del sistema central, así que un expediente NO cuenta como "sin
+        -- proveedor" si YA existe algún registro con clEstatus=3 en la
+        -- bitácora (no importa el estatus actual/más reciente, basta con que
+        -- haya existido ese registro alguna vez).
+        AND NOT EXISTS (
+              SELECT 1
+              FROM dbo.SeguimientoProveedor SP
+              WHERE SP.clExpediente = E.clExpediente
+                AND SP.clEstatus = 3
             )
+        AND E.clSubServicio IN (226, 376, 377, 383, 403, 404, 420, 432)   -- subservicios que maneja esta pantalla
+' + @filtros + N'
         -- El expediente solo cuenta si ya tiene su fila en la tabla del
         -- subsistema que le corresponde según su subservicio (si no,
         -- el sistema central todavía no lo terminó de registrar del lado de ese
@@ -241,55 +295,22 @@ BEGIN
               -- en NULL si no hay fila.
               OR (E.clSubServicio = 376)
             )
-    ORDER BY E.clExpediente DESC;
+    ORDER BY E.clExpediente DESC
+    OPTION (RECOMPILE);   -- queda por si el filtro de @Cuenta (tabla variable,
+    -- estimación de cardinalidad genérica) necesita un plan ajustado a su
+    -- tamaño real en esa ejecución; el resto de los parámetros ya no lo
+    -- necesita porque el texto dinámico de arriba solo incluye las
+    -- condiciones que de verdad aplican en esta llamada.
+';
+
+    EXEC sp_executesql
+        @sql,
+        N'@p_clExpediente INT, @p_fechaInicio DATE, @p_fechaFinExclusiva DATETIME, @p_clServicio INT, @p_clSubServicio INT, @p_Cuenta dbo.IntList READONLY',
+        @p_clExpediente       = @clExpediente,
+        @p_fechaInicio        = @fechaInicio,
+        @p_fechaFinExclusiva  = @fechaFinExclusiva,
+        @p_clServicio         = @clServicio,
+        @p_clSubServicio      = @clSubServicio,
+        @p_Cuenta             = @Cuenta;
 END
 GO
-
--- =====================================================================
--- EJEMPLO DE EJECUCIÓN (para probar en prod)
--- @Cuenta es un Table-Valued Parameter (tipo dbo.IntList, creado por
--- 00_create_types.sql) -- no se puede pasar como un escalar normal, hay
--- que declarar una variable de tabla y pasarla.
---
--- IMPORTANTE: el SP en sí no acota a 3 meses -- esa regla vive en el
--- portal (Python, app/repositories/expedientes_repo.py:_piso_fecha_inicio),
--- que calcula "hoy - 3 meses" y lo manda como @fechaInicio. Si se llama
--- al SP con @fechaInicio = NULL, SÍ trae expedientes de cualquier
--- antigüedad (no hay ningún tope de fecha dentro del SP).
---
--- Caso "entra un usuario por primera vez" (como lo hace el portal al
--- abrir la pantalla Expedientes, sin filtros puestos todavía): sin
--- expediente puntual, sin filtro de servicio/subservicio, @fechaInicio
--- = hoy - 3 meses, @fechaFin = NULL (sin tope superior), y @Cuenta
--- vacío -- vacío significa "sin filtro de cuenta" (el WHERE lo
--- interpreta como "trae todas"), NO "no traer nada".
--- =====================================================================
-DECLARE @CuentaVacio dbo.IntList;   -- sin filas = sin filtro de cuenta
-
-EXEC dbo.ST_CP_ObtenerExpedientesSinProveedorMedico
-    @clExpediente  = NULL,
-    @fechaInicio   = '2026-07-12',   -- = hoy - 3 meses; calcúlalo en el momento de probar, ej. CAST(DATEADD(MONTH, -3, GETDATE()) AS DATE)
-    @fechaFin      = NULL,           -- sin tope superior
-    @clServicio    = NULL,
-    @clSubServicio = NULL,
-    @Cuenta        = @CuentaVacio;
-
--- Variante filtrando por 1 o más cuentas (ej. selección en el combo de Cuenta) --
--- misma regla de @fechaInicio que arriba:
-DECLARE @CuentaFiltro dbo.IntList;
-INSERT INTO @CuentaFiltro (Value) VALUES (2819), (2868);
-
-EXEC dbo.ST_CP_ObtenerExpedientesSinProveedorMedico
-    @clExpediente  = NULL,
-    @fechaInicio   = '2026-07-12',
-    @fechaFin      = NULL,
-    @clServicio    = NULL,
-    @clSubServicio = NULL,
-    @Cuenta        = @CuentaFiltro;
-
--- Variante búsqueda puntual por número de expediente (ignora fechas/cuenta):
-DECLARE @CuentaBusqueda dbo.IntList;
-
-EXEC dbo.ST_CP_ObtenerExpedientesSinProveedorMedico
-    @clExpediente  = 18108081,
-    @Cuenta        = @CuentaBusqueda;
