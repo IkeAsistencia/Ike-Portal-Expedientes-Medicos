@@ -10,8 +10,8 @@ Lo que se cuida aquí:
 - Que el secreto GANE sobre lo que ya hubiera en el entorno (una llave vieja
   en el .env del servidor no puede tener prioridad).
 - Que la lista blanca se respete: el secreto lo administra otra área y no
-  debe poder reescribir variables arbitrarias del proceso. Solo lleva las
-  llaves de Google Maps.
+  debe poder reescribir variables arbitrarias del proceso. Lleva las llaves
+  de Google Maps y de SMTP.
 - Que en modo "obligatorio" un fallo impida arrancar (no arrancar a medias).
 - Que nunca se registre en el log el VALOR de un secreto, solo su nombre.
 """
@@ -172,9 +172,9 @@ def test_la_lista_blanca_no_incluye_variables_peligrosas():
         assert peligrosa not in mod.VARIABLES_PERMITIDAS
 
 
-def test_la_lista_blanca_solo_tiene_llaves_de_google():
+def test_la_lista_blanca_tiene_google_y_smtp():
     """El secreto `encryption-portal-medicos` lo administra infraestructura y
-    solo lleva configuración de Google Maps. Si alguien mete aquí
+    trae Google Maps y SMTP (las 10 claves reales). Si alguien mete aquí
     JWT_SECRET_KEY o DB_PASSWORD, el secreto podría pisar la configuración del
     servidor sin que nadie lo haya acordado."""
     assert mod.VARIABLES_PERMITIDAS == frozenset({
@@ -183,17 +183,23 @@ def test_la_lista_blanca_solo_tiene_llaves_de_google():
         "GOOGLE_MAPS_MAP_ID",
         "GOOGLE_MAPS_TIMEOUT_SEGUNDOS",
         "GOOGLE_MAPS_MAXIMO_RESULTADOS",
+        "SMTP_HOST",
+        "SMTP_PORT",
+        "SMTP_USER",
+        "SMTP_PASSWORD",
+        "SMTP_REMITENTE",
+        "SMTP_USAR_TLS",
     })
 
 
 def test_aplica_el_secreto_real_de_infraestructura(monkeypatch):
     """El secreto que dejó infraestructura trae 10 claves: 5 de Google Maps
-    (las 3 llaves + 2 ajustes) y 5 de SMTP. Debe aplicar las 5 de Google y
-    descartar las de SMTP sin romper el arranque.
+    (las 3 llaves + 2 ajustes) y 5 de SMTP. Debe aplicar las 10.
 
-    Regresión: antes solo se aceptaban 3, así que TIMEOUT y MAXIMO_RESULTADOS
-    se ignoraban en silencio y el portal seguía con los defaults del código
-    (8 s y 20 resultados) en vez de los valores del secreto."""
+    Regresión: antes solo se aceptaban las 3 llaves de Google, así que
+    TIMEOUT/MAXIMO_RESULTADOS y las 5 de SMTP se ignoraban en silencio -- el
+    portal seguía con los defaults de Google Maps y, para SMTP, se quedaba en
+    "modo simulado" aunque el secreto sí trajera las credenciales reales."""
     _simular_secreto(monkeypatch, json.dumps({
         "GOOGLE_MAPS_TIMEOUT_SEGUNDOS": "8",
         "GOOGLE_MAPS_MAXIMO_RESULTADOS": "10",
@@ -202,23 +208,29 @@ def test_aplica_el_secreto_real_de_infraestructura(monkeypatch):
         "SMTP_HOST": "smtp.office365.com",
         "SMTP_PORT": "587",
         "SMTP_USER": "promedico@ikeasistencia.com",
-        "SMTP_PASSWORD": "no-debe-aplicarse",
+        "SMTP_PASSWORD": "secreto-smtp",
         "SMTP_REMITENTE": "promedico@ikeasistencia.com",
         "SMTP_USAR_TLS": "true",
     }))
     aplicadas = mod.cargar_en_entorno(mod.MODO_OBLIGATORIO, "encryption-portal-medicos", "mx-central-1")
 
-    assert aplicadas == [
+    assert aplicadas == sorted([
         "GOOGLE_MAPS_API_KEY",
         "GOOGLE_MAPS_BROWSER_API_KEY",
         "GOOGLE_MAPS_MAXIMO_RESULTADOS",
         "GOOGLE_MAPS_TIMEOUT_SEGUNDOS",
-    ]
+        "SMTP_HOST",
+        "SMTP_PORT",
+        "SMTP_USER",
+        "SMTP_PASSWORD",
+        "SMTP_REMITENTE",
+        "SMTP_USAR_TLS",
+    ])
     import os
     assert os.environ["GOOGLE_MAPS_TIMEOUT_SEGUNDOS"] == "8"
     assert os.environ["GOOGLE_MAPS_MAXIMO_RESULTADOS"] == "10"
-    # Las de SMTP se descartan: no están en la lista blanca.
-    assert "SMTP_PASSWORD" not in os.environ or os.environ["SMTP_PASSWORD"] != "no-debe-aplicarse"
+    assert os.environ["SMTP_HOST"] == "smtp.office365.com"
+    assert os.environ["SMTP_PASSWORD"] == "secreto-smtp"
 
 
 def test_modo_off_deja_rastro_en_el_log(monkeypatch, caplog):

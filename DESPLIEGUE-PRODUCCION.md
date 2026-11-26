@@ -421,7 +421,7 @@ activarlo hay que copiarlo a `.github/workflows/` y cargar los secretos
 | `JWT_SECRET_KEY` | Uno propio, que no se repita en ningún otro lado: `python -c "import secrets; print(secrets.token_hex(32))"` | Con una llave reutilizada, una sesión de otro ambiente valdría aquí |
 | `JWT_EXPIRE_MINUTES` | El acordado para producción | Sesiones más largas o más cortas de lo esperado |
 | `CUENTAS_PERMITIDAS` | La lista confirmada (pendiente, sección 4) | Se ven de más o de menos |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_REMITENTE`, `SMTP_USAR_TLS` | Del SMTP corporativo | Sin ellos, los correos solo se registran en el log |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_REMITENTE`, `SMTP_USAR_TLS` | Del SMTP corporativo. **En AWS vienen del secreto** (sección 7.1) | Sin ellos, los correos solo se registran en el log |
 | `SMTP_DESTINATARIO_PRUEBA` | **Vacío en producción** | Si queda con valor, los correos se desvían a ese buzón |
 | `SMTP_LIMITE_DIARIO`, `SMTP_AVISO_LIMITE` | `100` y `80`, o lo que autorice quien administra la cuenta de correo | Con un tope mayor al real, el servidor de correo rechazaría los envíos de más |
 | `SMTP_CUENTA_POR_DESTINATARIO` | `true` hasta confirmar cómo cuenta el servidor | Con `false` y un servidor que cuenta por destinatario, el portal se pasaría del tope sin darse cuenta |
@@ -493,17 +493,21 @@ aviso en el log, porque el secreto lo administra otra área y no debe poder
 reescribir `PATH` ni nada del proceso):
 
 `GOOGLE_MAPS_API_KEY`, `GOOGLE_MAPS_BROWSER_API_KEY`, `GOOGLE_MAPS_MAP_ID`,
-`GOOGLE_MAPS_TIMEOUT_SEGUNDOS`, `GOOGLE_MAPS_MAXIMO_RESULTADOS`.
+`GOOGLE_MAPS_TIMEOUT_SEGUNDOS`, `GOOGLE_MAPS_MAXIMO_RESULTADOS`,
+`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_REMITENTE`,
+`SMTP_USAR_TLS`.
 
-El alcance es únicamente **la configuración de Google Maps**: es lo que el
-equipo de infraestructura administra en `encryption-portal-medicos`. El resto
-de la configuración sensible (`JWT_SECRET_KEY`, `DB_PASSWORD`, `SMTP_USER`,
-`SMTP_PASSWORD`) sigue en el `.env` del servidor.
-
-> **Las 5 claves de SMTP del secreto se ignoran a propósito.** El portal toma
-> el SMTP del `.env`; si algún día se quiere mover también a Secrets Manager,
-> hay que agregar esas variables a la lista blanca de
-> `app/core/secretos_aws.py` y quitarlas del `.env`.
+El alcance es **Google Maps y SMTP**: es lo que el equipo de infraestructura
+administra en `encryption-portal-medicos` (el secreto real trae las 10
+claves). El resto de la configuración sensible (`JWT_SECRET_KEY`,
+`DB_PASSWORD`) sigue en el `.env` del servidor.
+>
+> Antes las 5 claves de SMTP del secreto se ignoraban a propósito (el portal
+> tomaba el SMTP del `.env`). Se descubrió en producción que Infraestructura
+> nunca puso esas 5 en el `.env` del servidor -- solo las dejó en el
+> secreto -- así que el correo se quedaba en "modo simulado" aunque las
+> credenciales reales ya existieran. Se agregaron a la lista blanca de
+> `app/core/secretos_aws.py` para que se tomen de ahí, igual que Google Maps.
 
 Si el secreto se guardó como **texto plano** (una sola llave suelta), hay que
 decir a cuál variable corresponde con `SECRETOS_AWS_CLAVE`. Sin eso se ignora
@@ -530,7 +534,9 @@ Nada más: ni listar secretos, ni escribirlos. La app solo lee.
 ```bash
 # Debe imprimir los NOMBRES de las variables aplicadas, nunca los valores.
 sudo journalctl -u portal-expedientes -n 50 | grep "Secretos de AWS"
-# Esperado: "Secretos de AWS: aplicadas 4 variable(s): GOOGLE_MAPS_API_KEY, ..."
+# Esperado: "Secretos de AWS: aplicadas 10 variable(s): GOOGLE_MAPS_API_KEY, ..."
+# (las 10 si el secreto trae las 5 de Google Maps + las 5 de SMTP; menos si
+# alguna se omitió al crear el secreto)
 
 # Y el diagnóstico del mapa, que dice si quedó configurado:
 sudo journalctl -u portal-expedientes -n 50 | grep "Google Maps al arrancar"
@@ -550,7 +556,7 @@ no aparece. Revisar en este orden:
 
 1. `SECRETOS_AWS_MODO` vale `obligatorio` en el servicio systemd
    (`deploy/portal-expedientes.service`).
-2. El log de arranque dice `aplicadas 4 variable(s)`.
+2. El log de arranque dice `aplicadas 10 variable(s)`.
 3. El log de arranque dice `mapa=configurado`.
 4. `GET /directorio-proveedores/configuracion-mapa` (con sesión de Proveedor)
    devuelve una llave no vacía.

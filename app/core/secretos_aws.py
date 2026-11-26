@@ -33,10 +33,10 @@ Modos (SECRETOS_AWS_MODO):
                   primera vez que se configura, para no tumbar el servicio
                   mientras se dan los permisos de IAM.
 
-Alcance: SOLO las llaves de Google Maps. Es lo único que el equipo de
-infraestructura administra en `encryption-portal-medicos`; el resto de la
-configuración sensible (JWT_SECRET_KEY, DB_PASSWORD, SMTP_*) sigue en el
-`.env` del servidor.
+Alcance: las llaves de Google Maps y de SMTP -- es lo que el equipo de
+infraestructura administra en `encryption-portal-medicos` (confirmado: el
+secreto real trae 10 claves, 5 de cada una). El resto de la configuración
+sensible (JWT_SECRET_KEY, DB_PASSWORD) sigue en el `.env` del servidor.
 """
 
 import json
@@ -55,10 +55,10 @@ MODOS_VALIDOS = (MODO_OFF, MODO_OPCIONAL, MODO_OBLIGATORIO)
 # el JSON de Secrets Manager es el nombre de la variable en MAYÚSCULAS, tal
 # cual la lee pydantic-settings (no distingue mayúsculas/minúsculas).
 #
-# Solo las llaves de Google Maps: es lo único que el equipo de infraestructura
-# administra en `encryption-portal-medicos`. El resto de la configuración
-# sensible (JWT_SECRET_KEY, DB_PASSWORD, SMTP_*) sigue en el `.env` del
-# servidor.
+# Las de Google Maps y las de SMTP: es lo que el equipo de infraestructura
+# administra en `encryption-portal-medicos` (el secreto real trae las 10). El
+# resto de la configuración sensible (JWT_SECRET_KEY, DB_PASSWORD) sigue en el
+# `.env` del servidor.
 #
 # Se listan explícitamente a propósito (lista blanca, no "mete todo lo que
 # venga"): el secreto lo administra otra área, y si algún día le agregan una
@@ -76,6 +76,16 @@ VARIABLES_PERMITIDAS = frozenset({
     # acordados, y el secreto parecería "no estar aplicándose".
     "GOOGLE_MAPS_TIMEOUT_SEGUNDOS",
     "GOOGLE_MAPS_MAXIMO_RESULTADOS",
+    # SMTP real para el correo a proveedores. Infraestructura lo dejó DENTRO
+    # del mismo secreto que Google Maps (no en uno aparte); si se ignoraran,
+    # el portal se queda en "modo simulado" aunque el secreto sí tenga las
+    # credenciales -- fue justo el síntoma visto en producción.
+    "SMTP_HOST",
+    "SMTP_PORT",
+    "SMTP_USER",
+    "SMTP_PASSWORD",
+    "SMTP_REMITENTE",
+    "SMTP_USAR_TLS",
 })
 
 
