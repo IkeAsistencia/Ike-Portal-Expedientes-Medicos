@@ -91,6 +91,15 @@ def _cargar_secretos_de_aws() -> None:
         "sí" if settings.google_maps_map_id else "no",
         arranque.secretos_aws_modo,
     )
+    # Mismo diagnóstico para SMTP: sin esto, "los correos quedan en modo
+    # simulado" no deja pista de si falta el secreto, el .env o el modo
+    # apagado (fue justo lo que pasó en producción con las 5 llaves de SMTP
+    # del secreto -- se ignoraban antes de agregarlas a la lista blanca).
+    logger.info(
+        "SMTP al arrancar: %s (secretos de AWS en modo '%s')",
+        "configurado" if settings.smtp_configurado else "SIN CONFIGURAR -- los correos quedarán en modo simulado",
+        arranque.secretos_aws_modo,
+    )
 
 
 def _sembrar_usuarios_iniciales() -> None:
