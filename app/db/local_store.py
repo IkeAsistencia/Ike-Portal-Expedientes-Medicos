@@ -34,21 +34,29 @@ ningún permiso especial en SQL Server.
 
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.config import get_settings
 
+# UTC-6 fijo (mismo criterio que cuota_correos_service._HORA_CENTRO_MEXICO):
+# México dejó el horario de verano en 2022, y así no depende de la zona
+# horaria del servidor (en AWS suele estar en UTC). Antes esta función usaba
+# datetime.now() (hora del SO del servidor) -- en un servidor con el reloj en
+# UTC, eso dejaba cada fecha guardada 6 horas adelantada de la hora real de
+# México (visible por ejemplo en la fecha del corte de expedientes).
+_HORA_CENTRO_MEXICO = timezone(timedelta(hours=-6))
+
 
 def ahora_local() -> str:
     """
-    Fecha/hora local del servidor, para usar EXPLICITAMENTE en cada INSERT.
+    Fecha/hora de Ciudad de México, para usar EXPLICITAMENTE en cada INSERT.
     OJO: datetime('now') de SQLite guarda en UTC, no en la hora local, y un
     DEFAULT de columna ('CREATE TABLE IF NOT EXISTS') no se actualiza en una
     tabla que ya existe -- por eso ya no se usa un DEFAULT para esto, cada
     repo pasa este valor a mano en su INSERT/UPDATE.
     """
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.now(_HORA_CENTRO_MEXICO).strftime("%Y-%m-%d %H:%M:%S")
 
 
 _SCHEMA = """

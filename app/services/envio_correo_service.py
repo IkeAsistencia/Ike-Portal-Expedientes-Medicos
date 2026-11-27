@@ -22,7 +22,7 @@ Reglas (acordadas 2026-10-29):
 
 import logging
 import unicodedata
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 
@@ -48,6 +48,12 @@ _ALIAS_ENTIDAD = {"ESTADO DE MEXICO": "MEXICO"}
 
 _FRENO_MAXIMO_EN_MENSAJE = 10
 _FORMATO_FECHA = "%Y-%m-%d %H:%M:%S"
+
+# UTC-6 fijo (mismo criterio que app/db/local_store.py:ahora_local, que es
+# contra lo que se compara aquí): sin esto, en un servidor con el reloj en
+# UTC el freno de reenvío se calcularía 6 horas corrido respecto a las fechas
+# que sí quedan guardadas en hora de México.
+_HORA_CENTRO_MEXICO = timezone(timedelta(hours=-6))
 
 
 def normalizar_entidad(texto: str | None) -> str:
@@ -91,7 +97,7 @@ def _revisar_freno(registros: list) -> None:
     horas = get_settings().correo_reenvio_horas
     if horas <= 0:
         return
-    desde = (datetime.now() - timedelta(hours=horas)).strftime(_FORMATO_FECHA)
+    desde = (datetime.now(_HORA_CENTRO_MEXICO) - timedelta(hours=horas)).strftime(_FORMATO_FECHA)
     ultimos = correos_enviados_repo.ultimo_correo_desde([r.expediente for r in registros], desde)
     if not ultimos:
         return

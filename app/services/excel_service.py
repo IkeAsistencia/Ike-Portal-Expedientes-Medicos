@@ -4,13 +4,19 @@ pantallas Expedientes/Expedientes PA) -- una plantilla con encabezado,
 filtros automáticos y columnas ajustadas, no un volcado plano de datos.
 """
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from io import BytesIO
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+
+# UTC-6 fijo (mismo criterio que app/db/local_store.py y
+# cuota_correos_service.py): el servidor en AWS corre con el reloj en UTC, así
+# que datetime.now() sin zona horaria dejaba el "Generado el..." del corte 6
+# horas adelantado de la hora real de México.
+_HORA_CENTRO_MEXICO = timezone(timedelta(hours=-6))
 
 COLOR_NAVY = "0B2942"
 COLOR_BLUE_LIGHT = "DEECF9"
@@ -63,7 +69,7 @@ def generar_corte_excel(registros: list[dict], tipo_expediente: str, usuario_nom
     ws.row_dimensions[1].height = 28
 
     ws.merge_cells(f"A2:{ultima_columna}2")
-    generado = datetime.now().strftime("%Y-%m-%d %H:%M")
+    generado = datetime.now(_HORA_CENTRO_MEXICO).strftime("%Y-%m-%d %H:%M")
     ws["A2"] = f"Generado por {usuario_nombre} el {generado} — {len(registros)} expediente(s)"
     ws["A2"].font = Font(size=10, italic=True, color=COLOR_NAVY)
     ws["A2"].fill = PatternFill("solid", fgColor=COLOR_BLUE_LIGHT)

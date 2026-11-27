@@ -19,9 +19,15 @@ ser en el pasado ni en el mismo minuto que otra cita de ese médico.
 """
 
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from app.repositories import citas_proveedor_repo
+
+# UTC-6 fijo (mismo criterio que app/db/local_store.py y
+# cuota_correos_service.py): el servidor en AWS corre con el reloj en UTC, así
+# que datetime.now() sin zona horaria calculaba los horarios disponibles 6
+# horas corridos respecto a la hora real de México.
+_HORA_CENTRO_MEXICO = timezone(timedelta(hours=-6))
 
 HORARIOS_BASE = ("09:00", "10:30", "12:00", "13:30", "16:00", "17:30", "19:00")
 DIAS_SEMANA = ("Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom")
@@ -42,8 +48,8 @@ _BLOQUE = re.compile(r"^(.+?)\s+((?:[01]\d|2[0-3]):[0-5]\d)\s*-\s*((?:[01]\d|2[0
 
 
 def ahora() -> datetime:
-    """Hora local del servidor (aparte para poder fijarla en las pruebas)."""
-    return datetime.now()
+    """Hora de Ciudad de México (aparte para poder fijarla en las pruebas)."""
+    return datetime.now(_HORA_CENTRO_MEXICO)
 
 
 def _dias_de(texto: str) -> list[int] | None:
@@ -120,8 +126,8 @@ def agenda_disponible(
     # que el límite quede explícito en el código (CWE-606).
     if not (1 <= dias <= DIAS_AGENDA_MAXIMO):
         raise ValueError(f"dias fuera de rango (1-{DIAS_AGENDA_MAXIMO}).")
-    inicio = desde or date.today()
     ahora_local = ahora()
+    inicio = desde or ahora_local.date()
     por_dia = horario_por_dia(horario)
     agenda = []
     for desplazamiento in range(dias):
@@ -161,7 +167,9 @@ def hora_pasada(fecha: str, hora: str) -> bool:
         momento = datetime.combine(date.fromisoformat(fecha), datetime.strptime(hora, "%H:%M").time())
     except ValueError:
         return False
-    return momento <= ahora()
+    # `momento` es un valor naive (hora de pared, sin zona); se quita la zona
+    # de ahora() para compararlos como el mismo reloj de México.
+    return momento <= ahora().replace(tzinfo=None)
 
 
 def fecha_valida(fecha: str) -> bool:
@@ -170,5 +178,5 @@ def fecha_valida(fecha: str) -> bool:
         dia = date.fromisoformat(fecha)
     except ValueError:
         return False
-    hoy = date.today()
+    hoy = ahora().date()
     return hoy <= dia <= hoy + timedelta(days=DIAS_CITA_MAXIMO)
