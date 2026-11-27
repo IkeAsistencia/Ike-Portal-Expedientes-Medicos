@@ -44,6 +44,13 @@ jobs:
             --exclude='.env' \
             ./ package/
 
+          # Deja el SHA del commit desplegado en package/VERSION (ver GET
+          # /version, app/core/version.py) -- tiene que ser ANTES de que el
+          # rsync de arriba excluya .git, porque es la única fuente de este
+          # dato: sin esto, confirmar qué commit quedó corriendo en
+          # producción exigía entrar por SSH a comparar archivo por archivo.
+          git rev-parse HEAD > package/VERSION
+
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:

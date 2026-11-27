@@ -24,6 +24,7 @@ import os
 
 from app.config import get_arranque_settings, get_settings, validar_jwt_secret
 from app.core.secretos_aws import cargar_en_entorno
+from app.core.version import obtener_commit_desplegado
 from app.db.connection import calentar_pool
 from app.db.local_store import init_local_db
 from app.graphql.schema import graphql_router
@@ -238,6 +239,15 @@ app.include_router(graphql_router, prefix="/graphql", tags=["GraphQL"])
 @app.get("/health", tags=["Salud"])
 def health():
     return {"status": "ok"}
+
+
+@app.get("/version", tags=["Salud"])
+def version():
+    """
+    Qué commit quedó corriendo, sin necesitar SSH al servidor para
+    averiguarlo -- ver app/core/version.py.
+    """
+    return {"commit": obtener_commit_desplegado()}
 
 
 # Frontend del portal (frontend/index.html + css/ + js/), servido en "/".
